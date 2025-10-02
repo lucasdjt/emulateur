@@ -1,6 +1,8 @@
 #include <iostream>
 #include <string>
-#include <vector>
+#include <fstream>
+#include <iomanip>
+#include <cstdint>
 
 // Affiche l'aide du programme
 void print_usage(const char* program_name) {
@@ -20,7 +22,7 @@ int main(int argc, char* argv[]) {
 
     std::string filename;
 
-    // Analyse simple des arguments
+    // Analyse des args
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "-h") {
@@ -37,6 +39,30 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    std::cout << "Fichier à décoder : " << filename << std::endl; // Temporaire pour vérifier
+    // Ouverture du fichier en mode binaire
+    std::ifstream file(filename, std::ios::binary);
+    if (!file) {
+        std::cerr << "Erreur: Impossible d'ouvrir le fichier " << filename << std::endl;
+        return 1;
+    }
+
+    // Affichage de l'en-tête CSV
+    std::cout << "offset, valeur, opcode, encoding" << std::endl;
+
+    uint32_t instruction;
+    uint32_t offset = 0;
+
+    // Lecture mot par mot de 4 octets
+    while (file.read(reinterpret_cast<char*>(&instruction), sizeof(instruction))) {
+
+        std::cout << std::hex << std::setfill('0')
+                  << std::setw(8) << offset << ","
+                  << std::setw(8) << instruction << ","
+                  << "X, X" // Temporaire
+                  << std::endl;
+
+        offset += 4;
+
+    file.close();
     return 0;
 }
