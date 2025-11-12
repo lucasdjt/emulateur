@@ -4,6 +4,12 @@
 #include <iomanip>
 #include <cstdint>
 
+// Structure pour stocker le résultat du décodage partiel
+struct InstructionInfo {
+    std::string name;
+    std::string encoding;
+};
+
 // Affiche l'aide du programme
 void print_usage(const char* program_name) {
     std::cout << "Un décodeur d'instruction RISC-V RV32I" << std::endl;
@@ -14,17 +20,64 @@ void print_usage(const char* program_name) {
     std::cout << "  -h                 Affiche ce message d'aide" << std::endl;
 }
 
-// Fonction pour déterminer le type d'encodage selon l'opcode
-std::string get_encoding_type(uint8_t opcode) {
+// Extrait l'opcode et renvoie les infos correspondantes (Tableau 2.1)
+InstructionInfo decode_instruction(uint32_t inst) {
+    // L'opcode est sur les 7 bits de poids faible
+    uint32_t opcode = inst & 0x7F;
+
+    InstructionInfo info;
+
     switch (opcode) {
-        case 0x33: return "R-type";
-        case 0x03: case 0x13: case 0x67: case 0x73: return "I-type";
-        case 0x23: return "S-type";
-        case 0x63: return "B-type";
-        case 0x37: case 0x17: return "U-type";
-        case 0x6F: return "J-type";
-        default: return "Unknown";
+        case 0x37: // 0110111
+            info.name = "LUI";
+            info.encoding = "U";
+            break;
+        case 0x17: // 0010111
+            info.name = "AUIPC";
+            info.encoding = "U";
+            break;
+        case 0x6F: // 1101111
+            info.name = "JAL";
+            info.encoding = "U_J";
+            break;
+        case 0x67: // 1100111
+            info.name = "JALR";
+            info.encoding = "I";
+            break;
+        case 0x63: // 1100011
+            info.name = "BRANCH";
+            info.encoding = "S_B";
+            break;
+        case 0x03: // 0000011
+            info.name = "LOAD";
+            info.encoding = "I";
+            break;
+        case 0x23: // 0100011
+            info.name = "STORE";
+            info.encoding = "S";
+            break;
+        case 0x13: // 0010011
+            info.name = "OP-IMM";
+            info.encoding = "I";
+            break;
+        case 0x33: // 0110011
+            info.name = "OP";
+            info.encoding = "R";
+            break;
+        case 0x0F: // 0001111
+            info.name = "MISC-MEM";
+            info.encoding = "I";
+            break;
+        case 0x73: // 1110011
+            info.name = "SYSTEM";
+            info.encoding = "I";
+            break;
+        default:
+            info.name = "UNKNOWN";
+            info.encoding = "UNKNOWN";
+            break;
     }
+    return info;
 }
 
 int main(int argc, char* argv[]) {
@@ -35,7 +88,7 @@ int main(int argc, char* argv[]) {
 
     std::string filename;
 
-    // Analyse des arguments
+    // Analyse simple des arguments
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "-h") {
@@ -52,31 +105,26 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Ouverture du fichier en mode binaire
     std::ifstream file(filename, std::ios::binary);
     if (!file) {
         std::cerr << "Erreur: Impossible d'ouvrir le fichier " << filename << std::endl;
         return 1;
     }
 
-    // Affichage de l'en-tête CSV
-    std::cout << "offset,valeur,opcode,encoding" << std::endl;
+    // Entête du CSV
+    std::cout << "offset, valeur, opcode, encoding" << std::endl;
 
     uint32_t instruction;
     uint32_t offset = 0;
 
-    // Lecture mot par mot (4 octets)
+    // Lecture boucle principale
     while (file.read(reinterpret_cast<char*>(&instruction), sizeof(instruction))) {
+        InstructionInfo info = decode_instruction(instruction);
 
-        // Extraction de l'opcode (bits 0 à 6)
-        uint8_t opcode = instruction & 0x7F;
-        std::string encoding = get_encoding_type(opcode);
-
-        // Affichage au format CSV
-        std::cout << "0x" << std::hex << std::setfill('0') << std::setw(8) << offset << ","
-                  << "0x" << std::setw(8) << instruction << ","
-                  << "0x" << std::setw(2) << (static_cast<int>(opcode)) << ","
-                  << encoding << std::endl;
+        std::cout << std::hex << std::setfill('0');
+        std::cout << std::setw(8) << offset << ",";
+        std::cout << std::setw(8) << instruction << ",";
+        std::cout << " " << info.name << ", " << info.encoding << std::endl;
 
         offset += 4;
     }
