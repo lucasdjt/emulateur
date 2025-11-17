@@ -1,4 +1,26 @@
+# --- Exécutables et Binaires ---
+# On exclut le binaire généré par le Makefile
+decode_riscv
+# Au cas où tu génères des fichiers .out
+*.out
+*.exe
+
+# --- Objets et Bibliothèques ---
+# Fichiers temporaires de compilation
+*.o
+*.a
+*.so
+
+# --- Sorties du programme ---
+# On exclut les fichiers CSV générés pour ne pas polluer le dépôt
+*.csv
+# Si tu génères des logs ou des résultats textes
+*.log
+resultat.txt
+
+# --- Divers ---
+# Fichiers de configuration d'éditeur (VS Code, etc.)
 .vscode/
-.git/
-bin/
-LucasDJT_apprendreCpp/bin/
+.DS_Store
+
+Annexe/

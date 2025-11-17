@@ -5,25 +5,30 @@
 #include <cstdint>
 
 // Affiche l'aide du programme
-void print_usage(const char* program_name) {
-    std::cout << "Un décodeur d'instruction RISC-V RV32I" << std::endl;
-    std::cout << "Utilisation: " << program_name << " [OPTIONS] FICHIER_BIN" << std::endl;
-    std::cout << "Arguments:" << std::endl;
-    std::cout << "  FICHIER_BIN        Un fichier au format binaire contenant les instructions à décoder" << std::endl;
-    std::cout << "Options:" << std::endl;
-    std::cout << "  -h                 Affiche ce message d'aide" << std::endl;
+static void print_usage(const char* program_name) {
+    std::cout << "Un décodeur d'instruction RISC-V RV32I\n";
+    std::cout << "Utilisation: " << program_name << " [OPTIONS] FICHIER_BIN\n";
+    std::cout << "Arguments:\n";
+    std::cout << "  FICHIER_BIN        Un fichier au format binaire contenant les instructions à décoder\n";
+    std::cout << "Options:\n";
+    std::cout << "  -h                 Affiche ce message d'aide\n";
 }
 
-// Fonction pour déterminer le type d'encodage selon l'opcode
-std::string get_encoding_type(uint8_t opcode) {
+// Détermine le nom d'opcode (famille) et le type d'encodage
+static void get_instruction_info(uint8_t opcode, std::string &name, std::string &type) {
     switch (opcode) {
-        case 0x33: return "R-type";
-        case 0x03: case 0x13: case 0x67: case 0x73: return "I-type";
-        case 0x23: return "S-type";
-        case 0x63: return "B-type";
-        case 0x37: case 0x17: return "U-type";
-        case 0x6F: return "J-type";
-        default: return "Unknown";
+        case 0x63: name = "BRANCH";   type = "S_B"; break; // 1100011
+        case 0x67: name = "JALR";     type = "I";   break; // 1100111
+        case 0x03: name = "LOAD";     type = "I";   break; // 0000011
+        case 0x0F: name = "MISC-MEM"; type = "I";   break; // 0001111
+        case 0x13: name = "OP-IMM";   type = "I";   break; // 0010011
+        case 0x73: name = "SYSTEM";   type = "I";   break; // 1110011
+        case 0x6F: name = "JAL";      type = "U_J"; break; // 1101111
+        case 0x33: name = "OP";       type = "R";   break; // 0110011
+        case 0x23: name = "STORE";    type = "S";   break; // 0100011
+        case 0x17: name = "AUIPC";    type = "U";   break; // 0010111
+        case 0x37: name = "LUI";      type = "U";   break; // 0110111
+        default:   name = "UNKNOWN";  type = "UNKNOWN"; break;
     }
 }
 
@@ -45,57 +50,38 @@ int main(int argc, char* argv[]) {
     }
 
     if (filename.empty()) {
-        std::cerr << "Erreur: Aucun fichier spécifié." << std::endl;
+        std::cerr << "Erreur: Aucun fichier spécifié.\n";
         return 1;
     }
 
-    // Ouverture du fichier source (binaire)
     std::ifstream file(filename, std::ios::binary);
     if (!file) {
-        std::cerr << "Erreur: Impossible d'ouvrir le fichier " << filename << std::endl;
+        std::cerr << "Erreur: Impossible d'ouvrir le fichier " << filename << "\n";
         return 1;
     }
 
-    // Création du fichier CSV de sortie
-    std::string output_name = "output.csv";
-    std::ofstream csv_file(output_name);
-    if (!csv_file) {
-        std::cerr << "Erreur: Impossible de créer le fichier CSV." << std::endl;
-        return 1;
-    }
+    // En-tête CSV sur stdout
+    std::cout << "offset,valeur,opcode,encoding\n";
 
-    // Écriture de l'en-tête dans la console ET dans le fichier CSV
-    std::string header = "offset,valeur,opcode,encoding";
-    std::cout << header << std::endl;
-    csv_file << header << std::endl;
-
-    uint32_t instruction;
+    uint32_t instruction = 0;
     uint32_t offset = 0;
 
-    // Lecture mot par mot (4 octets)
     while (file.read(reinterpret_cast<char*>(&instruction), sizeof(instruction))) {
+        uint8_t opcode = static_cast<uint8_t>(instruction & 0x7F);
 
-        uint8_t opcode = instruction & 0x7F;
-        std::string encoding = get_encoding_type(opcode);
+        std::string opname, encoding;
+        get_instruction_info(opcode, opname, encoding);
 
-        auto format_line = [&](std::ostream& os) {
-            os << "0x" << std::hex << std::setfill('0') << std::setw(8) << offset << ","
-               << "0x" << std::setw(8) << instruction << ","
-               << "0x" << std::setw(2) << static_cast<int>(opcode) << ","
-               << encoding;
-        };
-
-        // Écriture fichier CSV
-        format_line(csv_file);
-        csv_file << "\n";
+        // Hex sans 0x, 8 digits
+        std::cout << std::hex << std::nouppercase << std::setfill('0')
+                  << std::setw(8) << offset << ","
+                  << std::setw(8) << instruction << ","
+                  << opname << ","
+                  << encoding
+                  << "\n";
 
         offset += 4;
     }
-
-    file.close();
-    csv_file.close();
-
-    std::cout << "\nDécodage terminé. Fichier enregistré sous : " << output_name << std::endl;
 
     return 0;
 }
