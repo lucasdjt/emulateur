@@ -1,13 +1,22 @@
-CXX = g++
-CXXFLAGS = -Wall -Wextra -std=c++17
+CXX      = g++
+CXXFLAGS = -Wall -Wextra -std=c++17 -O2
 
-TARGET = decode_riscv
-SRC = Main.cpp
+BIN_DIR  = bin
+SRC_DIR  = src
 
-all: $(TARGET)
+L1 = $(BIN_DIR)/decode_riscv
+L2 = $(BIN_DIR)/disas
 
-$(TARGET): $(SRC)
-	$(CXX) $(CXXFLAGS) -o $(TARGET) $(SRC)
+all: $(L1) $(L2)
+
+$(BIN_DIR):
+	mkdir -p $(BIN_DIR)
+
+$(L1): $(SRC_DIR)/decode_riscv.cpp | $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+$(L2): $(SRC_DIR)/disas.cpp | $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) -o $@ $<
 
 clean:
-	rm -f $(TARGET)
+	rm -rf $(BIN_DIR)

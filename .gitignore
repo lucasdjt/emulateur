@@ -1,6 +1,6 @@
 # --- Exécutables et Binaires ---
 # On exclut le binaire généré par le Makefile
-decode_riscv
+bin/
 # Au cas où tu génères des fichiers .out
 *.out
 *.exe

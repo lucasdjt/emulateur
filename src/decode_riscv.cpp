@@ -4,7 +4,6 @@
 #include <iomanip>
 #include <cstdint>
 
-// Affiche l'aide du programme
 static void print_usage(const char* program_name) {
     std::cout << "Un décodeur d'instruction RISC-V RV32I\n";
     std::cout << "Utilisation: " << program_name << " [OPTIONS] FICHIER_BIN\n";
@@ -60,7 +59,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // En-tête CSV sur stdout
     std::cout << "offset,valeur,opcode,encoding\n";
 
     uint32_t instruction = 0;
@@ -72,7 +70,6 @@ int main(int argc, char* argv[]) {
         std::string opname, encoding;
         get_instruction_info(opcode, opname, encoding);
 
-        // Hex sans 0x, 8 digits
         std::cout << std::hex << std::nouppercase << std::setfill('0')
                   << std::setw(8) << offset << ","
                   << std::setw(8) << instruction << ","
