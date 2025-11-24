@@ -179,7 +179,59 @@ static AsmLine disas_one(uint32_t insn) {
         return out;
     }
 
-    // A FAIRE: LOAD (0x03), STORE (0x23), BRANCH (0x63), AUIPC (0x17), MISC-MEM (0x0F)
+    // --- LOAD (0x03) : I-type ---
+    if (op == 0x03) {
+        uint32_t f3 = funct3(insn);
+        uint32_t d  = rd(insn);
+        uint32_t s1 = rs1(insn);
+        int32_t imm = imm_I(insn);
+
+        const char* m = nullptr;
+        switch (f3) {
+            case 0x0: m = "lb";  break;
+            case 0x1: m = "lh";  break;
+            case 0x2: m = "lw";  break;
+            case 0x4: m = "lbu"; break;
+            case 0x5: m = "lhu"; break;
+            default:
+                out.text = "unknown";
+                return out;
+        }
+
+        // Format: lw xD, imm(xS1) // 0x...
+        out.text = std::string(m) + " " + xreg(d) + ", " + std::to_string(imm) +
+                "(" + xreg(s1) + ")";
+        out.has_imm = true;
+        out.imm = imm;
+        return out;
+    }
+
+    // --- STORE (0x23) : S-type ---
+    if (op == 0x23) {
+        uint32_t f3 = funct3(insn);
+        uint32_t s1 = rs1(insn);
+        uint32_t s2 = rs2(insn);
+        int32_t imm = imm_S(insn);
+
+        const char* m = nullptr;
+        switch (f3) {
+            case 0x0: m = "sb"; break;
+            case 0x1: m = "sh"; break;
+            case 0x2: m = "sw"; break;
+            default:
+                out.text = "unknown";
+                return out;
+        }
+
+        // Format: sw xS2, imm(xS1) // 0x...
+        out.text = std::string(m) + " " + xreg(s2) + ", " + std::to_string(imm) +
+                "(" + xreg(s1) + ")";
+        out.has_imm = true;
+        out.imm = imm;
+        return out;
+    }
+
+    // A FAIRE: BRANCH (0x63), AUIPC (0x17), MISC-MEM (0x0F)
     out.text = "unknown";
     return out;
 }
