@@ -126,7 +126,60 @@ static AsmLine disas_one(uint32_t insn) {
         return out;
     }
 
-    // A FAIRE: OP (0x33), LOAD (0x03), STORE (0x23), BRANCH (0x63), AUIPC (0x17), MISC-MEM (0x0F)
+    // --- OP (0x33) : R-type ---
+    if (op == 0x33) {
+        uint32_t f3 = funct3(insn);
+        uint32_t f7 = funct7(insn);
+        uint32_t d  = rd(insn);
+        uint32_t s1 = rs1(insn);
+        uint32_t s2 = rs2(insn);
+
+        auto r3 = [&](const char* m) {
+            out.text = std::string(m) + " " + xreg(d) + ", " + xreg(s1) + ", " + xreg(s2);
+            return out;
+        };
+
+        switch (f3) {
+            case 0x0: // add/sub
+                if (f7 == 0x00) return r3("add");
+                if (f7 == 0x20) return r3("sub");
+                break;
+
+            case 0x1: // sll
+                if (f7 == 0x00) return r3("sll");
+                break;
+
+            case 0x2: // slt
+                if (f7 == 0x00) return r3("slt");
+                break;
+
+            case 0x3: // sltu
+                if (f7 == 0x00) return r3("sltu");
+                break;
+
+            case 0x4: // xor
+                if (f7 == 0x00) return r3("xor");
+                break;
+
+            case 0x5: // srl/sra
+                if (f7 == 0x00) return r3("srl");
+                if (f7 == 0x20) return r3("sra");
+                break;
+
+            case 0x6: // or
+                if (f7 == 0x00) return r3("or");
+                break;
+
+            case 0x7: // and
+                if (f7 == 0x00) return r3("and");
+                break;
+        }
+
+        out.text = "unknown";
+        return out;
+    }
+
+    // A FAIRE: LOAD (0x03), STORE (0x23), BRANCH (0x63), AUIPC (0x17), MISC-MEM (0x0F)
     out.text = "unknown";
     return out;
 }
