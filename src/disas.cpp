@@ -231,7 +231,54 @@ static AsmLine disas_one(uint32_t insn) {
         return out;
     }
 
-    // A FAIRE: BRANCH (0x63), AUIPC (0x17), MISC-MEM (0x0F)
+    // --- BRANCH (0x63) : B-type ---
+    if (op == 0x63) {
+        uint32_t f3 = funct3(insn);
+        uint32_t s1 = rs1(insn);
+        uint32_t s2 = rs2(insn);
+        int32_t imm = imm_B(insn);
+
+        const char* m = nullptr;
+        switch (f3) {
+            case 0x0: m = "beq";  break;
+            case 0x1: m = "bne";  break;
+            case 0x4: m = "blt";  break;
+            case 0x5: m = "bge";  break;
+            case 0x6: m = "bltu"; break;
+            case 0x7: m = "bgeu"; break;
+            default:
+                out.text = "unknown";
+                return out;
+        }
+
+        // Format: beq xS1, xS2, imm // 0x...
+        out.text = std::string(m) + " " + xreg(s1) + ", " + xreg(s2) + ", " + std::to_string(imm);
+        out.has_imm = true;
+        out.imm = imm;
+        return out;
+    }
+
+    // --- AUIPC (0x17) : U-type ---
+    if (op == 0x17) {
+        uint32_t d = rd(insn);
+        int32_t imm = imm_U(insn);
+
+        out.text = "auipc " + xreg(d) + ", " + std::to_string(imm);
+        out.has_imm = true;
+        out.imm = imm;
+        return out;
+    }
+
+    // --- MISC-MEM (0x0F)
+    if (op == 0x0F) {
+        if (funct3(insn) == 0x0) {
+            out.text = "fence";
+            return out;
+        }
+        out.text = "unknown";
+        return out;
+    }
+
     out.text = "unknown";
     return out;
 }
