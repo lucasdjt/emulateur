@@ -22,3 +22,11 @@ Vous trouverez un implémentation de référence des deux premiers livrables dem
 ### Exemples en C et Assembleur
 
 https://gitlab.univ-lille.fr/michael.hauspie/riscv-samples
+
+## ETAPE
+
+- OP-IMM complet (exécution)
+- OP (R-type) complet (exécution)
+- LOAD/STORE complet (exécution)
+- BRANCH + AUIPC (exécution)
+- Gestion des dernières erreurs [Test final : Validation L3]
