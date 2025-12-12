@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdlib>
 #include "common.hpp"
+#include "disas_api.hpp"
 
 static bool parse_u32(const std::string& s, uint32_t& out) {
     char* end = nullptr;
@@ -25,6 +26,7 @@ static void print_usage(const char* prog) {
         << "  -h                Affiche cette aide\n"
         << "  -m SIZE           Taille memoire en octets (defaut 524288)\n"
         << "  -r RESET          Adresse de reset PC (defaut 0)\n"
+        << "  -n MAX            Nombre max d'instructions executees (defaut 1000000)\n"
         << "  -s                Demarre en mode pas-a-pas\n";
 }
 
@@ -102,97 +104,6 @@ struct CPU {
     }
 };
 
-struct AsmLine {
-    std::string text;
-    bool has_imm = false;
-    int32_t imm = 0;
-};
-
-// Création d'un disas.cpp interne pour tester comme si c'était le désassembleur car je n'ai pas vu comment réaliser un héritage / extends en C++
-static AsmLine disas_one(uint32_t insn) {
-    AsmLine out;
-    uint32_t op = opcode(insn);
-
-    // OP-IMM
-    if (op == 0x13) {
-        uint32_t f3 = funct3(insn);
-        uint32_t d  = rd(insn);
-        uint32_t s1 = rs1(insn);
-        int32_t imm = imm_I(insn);
-        switch (f3) {
-            case 0x0: out.text = "addi " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm); out.has_imm=true; out.imm=imm; return out;
-            case 0x7: out.text = "andi " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm); out.has_imm=true; out.imm=imm; return out;
-            case 0x6: out.text = "ori "  + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm); out.has_imm=true; out.imm=imm; return out;
-            case 0x4: out.text = "xori " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm); out.has_imm=true; out.imm=imm; return out;
-            case 0x2: out.text = "slti " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm); out.has_imm=true; out.imm=imm; return out;
-            case 0x3: out.text = "sltiu "+ xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm); out.has_imm=true; out.imm=imm; return out;
-            case 0x1: {
-                uint32_t shamt = bits(insn, 24, 20);
-                out.text = "slli " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string((int32_t)shamt);
-                out.has_imm=true; out.imm=(int32_t)shamt; return out;
-            }
-            case 0x5: {
-                uint32_t f7 = funct7(insn);
-                uint32_t shamt = bits(insn, 24, 20);
-                if (f7 == 0x00) out.text = "srli " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string((int32_t)shamt);
-                else if (f7 == 0x20) out.text = "srai " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string((int32_t)shamt);
-                else out.text = "unknown";
-                out.has_imm=true; out.imm=(int32_t)shamt; return out;
-            }
-        }
-        out.text = "unknown"; return out;
-    }
-
-    // LUI
-    if (op == 0x37) {
-        uint32_t d = rd(insn);
-        int32_t imm = imm_U(insn);
-        out.text = "lui " + xreg(d) + ", " + std::to_string(imm);
-        out.has_imm=true; out.imm=imm; return out;
-    }
-
-    // AUIPC
-    if (op == 0x17) {
-        uint32_t d = rd(insn);
-        int32_t imm = imm_U(insn);
-        out.text = "auipc " + xreg(d) + ", " + std::to_string(imm);
-        out.has_imm=true; out.imm=imm; return out;
-    }
-
-    // JAL
-    if (op == 0x6F) {
-        uint32_t d = rd(insn);
-        int32_t imm = imm_J(insn);
-        out.text = "jal " + xreg(d) + ", " + std::to_string(imm);
-        out.has_imm=true; out.imm=imm; return out;
-    }
-
-    // JALR
-    if (op == 0x67) {
-        uint32_t d = rd(insn);
-        uint32_t s1 = rs1(insn);
-        int32_t imm = imm_I(insn);
-        out.text = "jalr " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm);
-        out.has_imm=true; out.imm=imm; return out;
-    }
-
-    // SYSTEM
-    if (op == 0x73) {
-        if (insn == 0x00000073u) { out.text = "ecall"; return out; }
-        if (insn == 0x00100073u) { out.text = "ebreak"; return out; }
-        out.text = "system"; return out;
-    }
-
-    // MISC-MEM
-    if (op == 0x0F) {
-        if (funct3(insn) == 0x0) { out.text = "fence"; return out; }
-        out.text = "unknown"; return out;
-    }
-
-    out.text = "unknown";
-    return out;
-}
-
 static void dump_regs(const CPU& cpu) {
     for (int i = 0; i < 32; i += 4) {
         for (int j = 0; j < 4; ++j) {
@@ -222,11 +133,12 @@ static void dump_mem_hex(const Memory& mem, uint32_t addr, uint32_t count) {
 
 enum class ExecStatus {
     Ok,
-    Ebreak,
+    Stop,
     Error
 };
 
-static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::string& err) {
+static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::string& err) { 
+    (void)force_step;
     if (cpu.pc % 4 != 0) {
         std::ostringstream oss;
         oss << std::hex << cpu.pc;
@@ -246,13 +158,19 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
     uint32_t next_pc = cpu.pc + 4;
 
     if (op == 0x0F) { cpu.pc = next_pc; return ExecStatus::Ok; }
-    if (op == 0x73 && insn == 0x00000073u) { cpu.pc = next_pc; return ExecStatus::Ok; } // ecall
 
-    if (op == 0x73 && insn == 0x00100073u) {
-        force_step = true;
-        cpu.pc = next_pc;
-        return ExecStatus::Ebreak;
+    // Ecall
+    if (op == 0x73 && insn == 0x00000073u) {
+    cpu.pc = next_pc;
+    return ExecStatus::Ok;
     }
+
+    // Ebreak
+    if (op == 0x73 && insn == 0x00100073u) {
+        cpu.pc = next_pc;
+        return ExecStatus::Stop;
+    }
+
 
     // LUI
     if (op == 0x37) {
@@ -260,45 +178,78 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
         cpu.pc = next_pc;
         return ExecStatus::Ok;
     }
+    
+    // AUIPC
+    if (op == 0x17) {
+        cpu.set(rd(insn), (uint32_t)((int32_t)cpu.pc + imm_U(insn)));
+        cpu.pc = next_pc;
+        return ExecStatus::Ok;
+    }
 
-    // OP-IMM subset: addi, slli, srai (enough for sample)
+    // OP-IMM : addi, slti, sltiu, xori, ori, andi, slli, srli, srai
+    // Note à moi-même : Vérifier srli, srai puis commit
     if (op == 0x13) {
         uint32_t f3 = funct3(insn);
+        uint32_t f7 = funct7(insn);
         uint32_t d  = rd(insn);
         uint32_t s1 = rs1(insn);
 
-        int32_t imm = imm_I(insn);
-        uint32_t v1 = cpu.get(s1);
+        int32_t imm  = imm_I(insn);
+        uint32_t v1  = cpu.get(s1);
+        uint32_t shamt = bits(insn, 24, 20) & 0x1F;
 
-        if (f3 == 0x0) { // addi
-            cpu.set(d, (uint32_t)((int32_t)v1 + imm));
-            cpu.pc = next_pc;
-            return ExecStatus::Ok;
-        }
-
-        if (f3 == 0x1) { // slli
-            uint32_t shamt = bits(insn, 24, 20) & 0x1F;
-            cpu.set(d, v1 << shamt);
-            cpu.pc = next_pc;
-            return ExecStatus::Ok;
-        }
-
-        if (f3 == 0x5) { // srli/srai
-            uint32_t f7 = funct7(insn);
-            uint32_t shamt = bits(insn, 24, 20) & 0x1F;
-            if (f7 == 0x20) { // srai
-                cpu.set(d, (uint32_t)((int32_t)v1 >> shamt));
+        switch (f3) {
+            case 0x0: // addi
+                cpu.set(d, (uint32_t)((int32_t)v1 + imm));
                 cpu.pc = next_pc;
                 return ExecStatus::Ok;
-            }
-            if (f7 == 0x00) { // srli
-                cpu.set(d, v1 >> shamt);
+
+            case 0x2: // slti (si)
+                cpu.set(d, ((int32_t)v1 < imm) ? 1u : 0u);
                 cpu.pc = next_pc;
                 return ExecStatus::Ok;
-            }
+
+            case 0x3: // sltiu (unsi)
+                cpu.set(d, (v1 < (uint32_t)(int32_t)imm) ? 1u : 0u);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x4: // xori
+                cpu.set(d, v1 ^ (uint32_t)imm);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x6: // ori
+                cpu.set(d, v1 | (uint32_t)imm);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x7: // andi
+                cpu.set(d, v1 & (uint32_t)imm);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x1: // slli
+                cpu.set(d, v1 << shamt);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x5: // srli / srai (f7 différence)
+                if (f7 == 0x00) { // srli
+                    cpu.set(d, v1 >> shamt);
+                    cpu.pc = next_pc;
+                    return ExecStatus::Ok;
+                }
+                if (f7 == 0x20) { // srai
+                    cpu.set(d, (uint32_t)((int32_t)v1 >> shamt));
+                    cpu.pc = next_pc;
+                    return ExecStatus::Ok;
+                }
+                err = "OP-IMM shift invalide (funct7)";
+                return ExecStatus::Error;
         }
 
-        err = "OP-IMM non supporte (pour l'instant)";
+        err = "OP-IMM non supporte (funct3)";
         return ExecStatus::Error;
     }
 
@@ -320,6 +271,180 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
         target &= ~1u;
         cpu.set(d, next_pc);
         cpu.pc = target;
+        return ExecStatus::Ok;
+    }
+
+        // OP (R-type)
+    if (op == 0x33) {
+        uint32_t f3 = funct3(insn);
+        uint32_t f7 = funct7(insn);
+        uint32_t d  = rd(insn);
+        uint32_t s1 = rs1(insn);
+        uint32_t s2 = rs2(insn);
+
+        uint32_t v1 = cpu.get(s1);
+        uint32_t v2 = cpu.get(s2);
+
+        switch (f3) {
+            case 0x0: // add/sub
+                if (f7 == 0x00) cpu.set(d, v1 + v2);
+                else if (f7 == 0x20) cpu.set(d, v1 - v2);
+                else { err = "OP invalide (add/sub)"; return ExecStatus::Error; }
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x1: // sll
+                cpu.set(d, v1 << (v2 & 0x1F));
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x2: // slt (signed)
+                cpu.set(d, ((int32_t)v1 < (int32_t)v2) ? 1u : 0u);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x3: // sltu (unsigned)
+                cpu.set(d, (v1 < v2) ? 1u : 0u);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x4: // xor
+                cpu.set(d, v1 ^ v2);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x5: // srl/sra
+                if (f7 == 0x00) cpu.set(d, v1 >> (v2 & 0x1F));                 // srl
+                else if (f7 == 0x20) cpu.set(d, (uint32_t)((int32_t)v1 >> (v2 & 0x1F))); // sra
+                else { err = "OP invalide (srl/sra)"; return ExecStatus::Error; }
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x6: // or
+                cpu.set(d, v1 | v2);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+
+            case 0x7: // and
+                cpu.set(d, v1 & v2);
+                cpu.pc = next_pc;
+                return ExecStatus::Ok;
+        }
+
+        err = "OP non supporte";
+        return ExecStatus::Error;
+    }
+
+    // LOAD (I-type)
+    if (op == 0x03) {
+        uint32_t f3 = funct3(insn);
+        uint32_t d  = rd(insn);
+        uint32_t s1 = rs1(insn);
+        int32_t  imm = imm_I(insn);
+
+        uint32_t addr = (uint32_t)((int32_t)cpu.get(s1) + imm);
+
+        if ((f3 == 0x1 || f3 == 0x5) && (addr % 2 != 0)) { err = "LH/LHU non aligne"; return ExecStatus::Error; }
+        if (f3 == 0x2 && (addr % 4 != 0)) { err = "LW non aligne"; return ExecStatus::Error; }
+
+        uint8_t  b = 0;
+        uint16_t h = 0;
+        uint32_t w = 0;
+
+        switch (f3) {
+            case 0x0: // lb
+                if (!mem.read8(addr, b)) { err = "LB hors memoire"; return ExecStatus::Error; }
+                cpu.set(d, (uint32_t)(int32_t)(int8_t)b);
+                break;
+
+            case 0x1: // lh
+                if (!mem.read16(addr, h)) { err = "LH hors memoire"; return ExecStatus::Error; }
+                cpu.set(d, (uint32_t)(int32_t)(int16_t)h);
+                break;
+
+            case 0x2: // lw
+                if (!mem.read32(addr, w)) { err = "LW hors memoire"; return ExecStatus::Error; }
+                cpu.set(d, w);
+                break;
+
+            case 0x4: // lbu
+                if (!mem.read8(addr, b)) { err = "LBU hors memoire"; return ExecStatus::Error; }
+                cpu.set(d, (uint32_t)b);
+                break;
+
+            case 0x5: // lhu
+                if (!mem.read16(addr, h)) { err = "LHU hors memoire"; return ExecStatus::Error; }
+                cpu.set(d, (uint32_t)h);
+                break;
+
+            default:
+                err = "LOAD non supporte";
+                return ExecStatus::Error;
+        }
+
+        cpu.pc = next_pc;
+        return ExecStatus::Ok;
+    }
+
+    // STORE (S-type)
+    if (op == 0x23) {
+        uint32_t f3 = funct3(insn);
+        uint32_t s1 = rs1(insn);
+        uint32_t s2 = rs2(insn);
+        int32_t  imm = imm_S(insn);
+
+        uint32_t addr = (uint32_t)((int32_t)cpu.get(s1) + imm);
+        uint32_t v2 = cpu.get(s2);
+
+        if (f3 == 0x1 && (addr % 2 != 0)) { err = "SH non aligne"; return ExecStatus::Error; }
+        if (f3 == 0x2 && (addr % 4 != 0)) { err = "SW non aligne"; return ExecStatus::Error; }
+
+        switch (f3) {
+            case 0x0: // sb
+                if (!mem.write8(addr, (uint8_t)(v2 & 0xFF))) { err = "SB hors memoire"; return ExecStatus::Error; }
+                break;
+
+            case 0x1: // sh
+                if (!mem.write16(addr, (uint16_t)(v2 & 0xFFFF))) { err = "SH hors memoire"; return ExecStatus::Error; }
+                break;
+
+            case 0x2: // sw
+                if (!mem.write32(addr, v2)) { err = "SW hors memoire"; return ExecStatus::Error; }
+                break;
+
+            default:
+                err = "STORE non supporte";
+                return ExecStatus::Error;
+        }
+
+        cpu.pc = next_pc;
+        return ExecStatus::Ok;
+    }
+
+    // BRANCH (B-type)
+    if (op == 0x63) {
+        uint32_t f3 = funct3(insn);
+        uint32_t s1 = rs1(insn);
+        uint32_t s2 = rs2(insn);
+        int32_t  off = imm_B(insn);
+
+        uint32_t v1 = cpu.get(s1);
+        uint32_t v2 = cpu.get(s2);
+
+        bool take = false;
+        switch (f3) {
+            case 0x0: take = (v1 == v2); break;                         // beq
+            case 0x1: take = (v1 != v2); break;                         // bne
+            case 0x4: take = ((int32_t)v1 < (int32_t)v2); break;        // blt
+            case 0x5: take = ((int32_t)v1 >= (int32_t)v2); break;       // bge
+            case 0x6: take = (v1 < v2); break;                          // bltu
+            case 0x7: take = (v1 >= v2); break;                         // bgeu
+            default:
+                err = "BRANCH non supporte";
+                return ExecStatus::Error;
+        }
+
+        cpu.pc = take ? (uint32_t)((int32_t)cpu.pc + off) : next_pc;
         return ExecStatus::Ok;
     }
 
@@ -388,14 +513,22 @@ int main(int argc, char* argv[]) {
     size_t mem_size = 512 * 1024;
     uint32_t reset_addr = 0;
     bool start_step = false;
+    uint64_t max_steps = 1000000;
 
     std::string filename;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "-h") { print_usage(argv[0]); return 0; }
-        else if (a == "-s") { start_step = true; }
-        else if (a == "-m" && i + 1 < argc) {
+        else if (a == "-s") { start_step = true; 
+        } else if (a == "-n" && i + 1 < argc) {
+            uint32_t v = 0;
+            if (!parse_u32(argv[++i], v) || v == 0) {
+                std::cerr << "Erreur: -n MAX invalide\n";
+                return 1;
+            }
+            max_steps = v;
+        } else if (a == "-m" && i + 1 < argc) {
             uint32_t v = 0;
             if (!parse_u32(argv[++i], v) || v == 0) {
                 std::cerr << "Erreur: -m SIZE invalide\n";
@@ -434,6 +567,7 @@ int main(int argc, char* argv[]) {
 
     bool running = true;
     bool step_mode = start_step;
+    uint64_t steps = 0;
 
     while (running) {
         if (step_mode) {
@@ -443,16 +577,21 @@ int main(int argc, char* argv[]) {
 
         bool force_step = false;
         std::string err;
+        if (steps >= max_steps) {
+            std::cerr << "[Erreur] Limite d'instructions atteinte (-n " << std::dec << max_steps << ")\n";
+            return 2;
+        }
+        steps++;
+
         ExecStatus st = execute_one(cpu, mem, force_step, err);
 
         if (st == ExecStatus::Error) {
             std::cerr << "[Erreur] " << err << "\n";
-            step_mode = true;
-            continue;
+            return 1;
         }
 
-        if (st == ExecStatus::Ebreak) {
-            step_mode = true;
+        if (st == ExecStatus::Stop) {
+            return 0;
         }
 
         if (force_step) step_mode = true;
