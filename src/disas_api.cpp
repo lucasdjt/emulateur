@@ -54,15 +54,19 @@ AsmLine disas_one(uint32_t insn) {
 
             case 0x5: { // srli / srai
                 uint32_t f7 = funct7(insn);
+                uint32_t shamt = bits(insn, 24, 20) & 0x1F;
+
                 if (f7 == 0x00) {
-                    out.text = "srli " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm);
+                    out.text = "srli " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string((int32_t)shamt);
                 } else if (f7 == 0x20) {
-                    out.text = "srai " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string(imm);
+                    out.text = "srai " + xreg(d) + ", " + xreg(s1) + ", " + std::to_string((int32_t)shamt);
                 } else {
                     out.text = "unknown";
                     return out;
                 }
-                out.has_imm = true; out.imm = imm;
+
+                out.has_imm = true;
+                out.imm = (int32_t)shamt;
                 return out;
             }
         }

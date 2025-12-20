@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include <climits>
 #include "common.hpp"
 #include "disas_api.hpp"
 
@@ -137,7 +138,7 @@ enum class ExecStatus {
     Error
 };
 
-static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::string& err) { 
+static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::string& err, bool allow_unaligned) { 
     (void)force_step;
     if (cpu.pc % 4 != 0) {
         std::ostringstream oss;
@@ -162,7 +163,7 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
     // Ecall
     if (op == 0x73 && insn == 0x00000073u) {
     cpu.pc = next_pc;
-    return ExecStatus::Ok;
+    return ExecStatus::Stop;
     }
 
     // Ebreak
@@ -285,6 +286,72 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
         uint32_t v1 = cpu.get(s1);
         uint32_t v2 = cpu.get(s2);
 
+        // Extension M (RV32IM): funct7 == 0x01
+        // Important: must be handled before the RV32I cases (e.g. f3==0x5 is SRL/SRA in RV32I but DIVU in RV32M).
+        if (f7 == 0x01) {
+            switch (f3) {
+                case 0x0: { // MUL
+                    int64_t a = (int64_t)(int32_t)v1;
+                    int64_t b = (int64_t)(int32_t)v2;
+                    cpu.set(d, (uint32_t)(a * b));
+                    break;
+                }
+                case 0x1: { // MULH (signed * signed, high 32)
+                    int64_t a = (int64_t)(int32_t)v1;
+                    int64_t b = (int64_t)(int32_t)v2;
+                    cpu.set(d, (uint32_t)((uint64_t)(a * b) >> 32));
+                    break;
+                }
+                case 0x2: { // MULHSU (signed * unsigned, high 32)
+                    int64_t  a = (int64_t)(int32_t)v1;
+                    uint64_t b = (uint64_t)v2;
+                    int64_t prod = a * (int64_t)b;
+                    cpu.set(d, (uint32_t)((uint64_t)prod >> 32));
+                    break;
+                }
+                case 0x3: { // MULHU (unsigned * unsigned, high 32)
+                    uint64_t prod = (uint64_t)v1 * (uint64_t)v2;
+                    cpu.set(d, (uint32_t)(prod >> 32));
+                    break;
+                }
+                case 0x4: { // DIV (signed)
+                    int32_t a = (int32_t)v1;
+                    int32_t b = (int32_t)v2;
+                    if (b == 0) cpu.set(d, 0xFFFFFFFFu);
+                    else if (a == INT32_MIN && b == -1) cpu.set(d, (uint32_t)INT32_MIN);
+                    else cpu.set(d, (uint32_t)(a / b));
+                    break;
+                }
+                case 0x5: { // DIVU (unsigned)
+                    uint32_t a = v1;
+                    uint32_t b = v2;
+                    if (b == 0) cpu.set(d, 0xFFFFFFFFu);
+                    else cpu.set(d, a / b);
+                    break;
+                }
+                case 0x6: { // REM (signed)
+                    int32_t a = (int32_t)v1;
+                    int32_t b = (int32_t)v2;
+                    if (b == 0) cpu.set(d, (uint32_t)a);
+                    else if (a == INT32_MIN && b == -1) cpu.set(d, 0u);
+                    else cpu.set(d, (uint32_t)(a % b));
+                    break;
+                }
+                case 0x7: { // REMU (unsigned)
+                    uint32_t a = v1;
+                    uint32_t b = v2;
+                    if (b == 0) cpu.set(d, a);
+                    else cpu.set(d, a % b);
+                    break;
+                }
+                default:
+                    err = "OP invalide (extension M)";
+                    return ExecStatus::Error;
+            }
+            cpu.pc = next_pc;
+            return ExecStatus::Ok;
+        }
+
         switch (f3) {
             case 0x0: // add/sub
                 if (f7 == 0x00) cpu.set(d, v1 + v2);
@@ -344,8 +411,8 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
 
         uint32_t addr = (uint32_t)((int32_t)cpu.get(s1) + imm);
 
-        if ((f3 == 0x1 || f3 == 0x5) && (addr % 2 != 0)) { err = "LH/LHU non aligne"; return ExecStatus::Error; }
-        if (f3 == 0x2 && (addr % 4 != 0)) { err = "LW non aligne"; return ExecStatus::Error; }
+        if ((f3 == 0x1 || f3 == 0x5) && (addr % 2 != 0) && !allow_unaligned) { err = "LH/LHU non aligne"; return ExecStatus::Error; }
+        if (f3 == 0x2 && (addr % 4 != 0) && !allow_unaligned) { err = "LW non aligne"; return ExecStatus::Error; }
 
         uint8_t  b = 0;
         uint16_t h = 0;
@@ -358,12 +425,24 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
                 break;
 
             case 0x1: // lh
-                if (!mem.read16(addr, h)) { err = "LH hors memoire"; return ExecStatus::Error; }
+                if (allow_unaligned && (addr % 2 != 0)) {
+                    uint8_t lo=0, hi=0;
+                    if (!mem.read8(addr, lo) || !mem.read8(addr+1, hi)) { err = "LH hors memoire"; return ExecStatus::Error; }
+                    h = (uint16_t)lo | ((uint16_t)hi << 8);
+                } else {
+                    if (!mem.read16(addr, h)) { err = "LH hors memoire"; return ExecStatus::Error; }
+                }
                 cpu.set(d, (uint32_t)(int32_t)(int16_t)h);
                 break;
 
             case 0x2: // lw
-                if (!mem.read32(addr, w)) { err = "LW hors memoire"; return ExecStatus::Error; }
+                if (allow_unaligned && (addr % 4 != 0)) {
+                    uint8_t b0=0,b1=0,b2=0,b3=0;
+                    if (!mem.read8(addr,b0) || !mem.read8(addr+1,b1) || !mem.read8(addr+2,b2) || !mem.read8(addr+3,b3)) { err = "LW hors memoire"; return ExecStatus::Error; }
+                    w = (uint32_t)b0 | ((uint32_t)b1<<8) | ((uint32_t)b2<<16) | ((uint32_t)b3<<24);
+                } else {
+                    if (!mem.read32(addr, w)) { err = "LW hors memoire"; return ExecStatus::Error; }
+                }
                 cpu.set(d, w);
                 break;
 
@@ -373,7 +452,13 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
                 break;
 
             case 0x5: // lhu
-                if (!mem.read16(addr, h)) { err = "LHU hors memoire"; return ExecStatus::Error; }
+                if (allow_unaligned && (addr % 2 != 0)) {
+                    uint8_t lo=0, hi=0;
+                    if (!mem.read8(addr, lo) || !mem.read8(addr+1, hi)) { err = "LHU hors memoire"; return ExecStatus::Error; }
+                    h = (uint16_t)lo | ((uint16_t)hi << 8);
+                } else {
+                    if (!mem.read16(addr, h)) { err = "LHU hors memoire"; return ExecStatus::Error; }
+                }
                 cpu.set(d, (uint32_t)h);
                 break;
 
@@ -396,8 +481,8 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
         uint32_t addr = (uint32_t)((int32_t)cpu.get(s1) + imm);
         uint32_t v2 = cpu.get(s2);
 
-        if (f3 == 0x1 && (addr % 2 != 0)) { err = "SH non aligne"; return ExecStatus::Error; }
-        if (f3 == 0x2 && (addr % 4 != 0)) { err = "SW non aligne"; return ExecStatus::Error; }
+        if (f3 == 0x1 && (addr % 2 != 0) && !allow_unaligned) { err = "SH non aligne"; return ExecStatus::Error; }
+        if (f3 == 0x2 && (addr % 4 != 0) && !allow_unaligned) { err = "SW non aligne"; return ExecStatus::Error; }
 
         switch (f3) {
             case 0x0: // sb
@@ -405,11 +490,24 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
                 break;
 
             case 0x1: // sh
-                if (!mem.write16(addr, (uint16_t)(v2 & 0xFFFF))) { err = "SH hors memoire"; return ExecStatus::Error; }
+                if (allow_unaligned && (addr % 2 != 0)) {
+                    uint16_t vv = (uint16_t)(v2 & 0xFFFF);
+                    if (!mem.write8(addr, (uint8_t)(vv & 0xFF)) || !mem.write8(addr+1, (uint8_t)((vv >> 8) & 0xFF))) { err = "SH hors memoire"; return ExecStatus::Error; }
+                } else {
+                    if (!mem.write16(addr, (uint16_t)(v2 & 0xFFFF))) { err = "SH hors memoire"; return ExecStatus::Error; }
+                }
                 break;
 
             case 0x2: // sw
-                if (!mem.write32(addr, v2)) { err = "SW hors memoire"; return ExecStatus::Error; }
+                if (allow_unaligned && (addr % 4 != 0)) {
+                    uint32_t vv = v2;
+                    if (!mem.write8(addr, (uint8_t)(vv & 0xFF))
+                        || !mem.write8(addr+1, (uint8_t)((vv >> 8) & 0xFF))
+                        || !mem.write8(addr+2, (uint8_t)((vv >> 16) & 0xFF))
+                        || !mem.write8(addr+3, (uint8_t)((vv >> 24) & 0xFF))) { err = "SW hors memoire"; return ExecStatus::Error; }
+                } else {
+                    if (!mem.write32(addr, v2)) { err = "SW hors memoire"; return ExecStatus::Error; }
+                }
                 break;
 
             default:
@@ -454,7 +552,9 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
     return ExecStatus::Error;
 }
 
-static bool step_shell(CPU& cpu, Memory& mem, uint32_t reset_addr, bool& running, bool& step_mode) {
+static bool step_shell(CPU& cpu, Memory& mem, uint32_t reset_addr,
+                       bool& running, bool& step_mode, bool& do_exec) {
+    do_exec = false;
     uint32_t insn = 0;
     if (mem.read32(cpu.pc, insn)) {
         AsmLine a = disas_one(insn);
@@ -476,8 +576,8 @@ static bool step_shell(CPU& cpu, Memory& mem, uint32_t reset_addr, bool& running
     while (!line.empty() && (line.back()=='\r' || line.back()=='\n' || line.back()==' ' || line.back()=='\t')) line.pop_back();
 
     if (line == "q" || line == "exit") { running = false; return true; }
-    if (line == "c" || line == "continue") { step_mode = false; return true; }
-    if (line == "s" || line == "step" || line.empty()) { step_mode = true; return true; }
+    if (line == "c" || line == "continue") { step_mode = false; do_exec = true; return true; }
+    if (line == "s" || line == "step" || line.empty()) { step_mode = true; do_exec = true; return true; }
 
     if (line == "reset") {
         cpu.reset(reset_addr);
@@ -516,6 +616,7 @@ int main(int argc, char* argv[]) {
     uint64_t max_steps = 1000000;
 
     std::string filename;
+    bool tests_mode = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -542,6 +643,8 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             reset_addr = v;
+        } else if (a == "--tests" || a == "--non-interactive") {
+            tests_mode = true;
         } else {
             filename = a;
         }
@@ -571,8 +674,13 @@ int main(int argc, char* argv[]) {
 
     while (running) {
         if (step_mode) {
-            if (!step_shell(cpu, mem, reset_addr, running, step_mode)) break;
+            if (tests_mode) {
+                step_mode = false;
+            }
+            bool do_exec = false;
+            if (!step_shell(cpu, mem, reset_addr, running, step_mode, do_exec)) break;
             if (!running) break;
+            if (!do_exec) continue;
         }
 
         bool force_step = false;
@@ -583,11 +691,15 @@ int main(int argc, char* argv[]) {
         }
         steps++;
 
-        ExecStatus st = execute_one(cpu, mem, force_step, err);
+        ExecStatus st = execute_one(cpu, mem, force_step, err, tests_mode);
 
         if (st == ExecStatus::Error) {
             std::cerr << "[Erreur] " << err << "\n";
-            return 1;
+            if (tests_mode) {
+                return 1;
+            }
+            step_mode = true;
+            continue;
         }
 
         if (st == ExecStatus::Stop) {
