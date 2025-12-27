@@ -287,7 +287,6 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
         uint32_t v2 = cpu.get(s2);
 
         // Extension M (RV32IM): funct7 == 0x01
-        // Important: must be handled before the RV32I cases (e.g. f3==0x5 is SRL/SRA in RV32I but DIVU in RV32M).
         if (f7 == 0x01) {
             switch (f3) {
                 case 0x0: { // MUL
@@ -296,25 +295,25 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
                     cpu.set(d, (uint32_t)(a * b));
                     break;
                 }
-                case 0x1: { // MULH (signed * signed, high 32)
+                case 0x1: { // MULH
                     int64_t a = (int64_t)(int32_t)v1;
                     int64_t b = (int64_t)(int32_t)v2;
                     cpu.set(d, (uint32_t)((uint64_t)(a * b) >> 32));
                     break;
                 }
-                case 0x2: { // MULHSU (signed * unsigned, high 32)
+                case 0x2: { // MULHSU
                     int64_t  a = (int64_t)(int32_t)v1;
                     uint64_t b = (uint64_t)v2;
                     int64_t prod = a * (int64_t)b;
                     cpu.set(d, (uint32_t)((uint64_t)prod >> 32));
                     break;
                 }
-                case 0x3: { // MULHU (unsigned * unsigned, high 32)
+                case 0x3: { // MULHU
                     uint64_t prod = (uint64_t)v1 * (uint64_t)v2;
                     cpu.set(d, (uint32_t)(prod >> 32));
                     break;
                 }
-                case 0x4: { // DIV (signed)
+                case 0x4: { // DIV
                     int32_t a = (int32_t)v1;
                     int32_t b = (int32_t)v2;
                     if (b == 0) cpu.set(d, 0xFFFFFFFFu);
@@ -322,14 +321,14 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
                     else cpu.set(d, (uint32_t)(a / b));
                     break;
                 }
-                case 0x5: { // DIVU (unsigned)
+                case 0x5: { // DIVU
                     uint32_t a = v1;
                     uint32_t b = v2;
                     if (b == 0) cpu.set(d, 0xFFFFFFFFu);
                     else cpu.set(d, a / b);
                     break;
                 }
-                case 0x6: { // REM (signed)
+                case 0x6: { // REM
                     int32_t a = (int32_t)v1;
                     int32_t b = (int32_t)v2;
                     if (b == 0) cpu.set(d, (uint32_t)a);
@@ -337,7 +336,7 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
                     else cpu.set(d, (uint32_t)(a % b));
                     break;
                 }
-                case 0x7: { // REMU (unsigned)
+                case 0x7: { // REMU
                     uint32_t a = v1;
                     uint32_t b = v2;
                     if (b == 0) cpu.set(d, a);
