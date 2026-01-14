@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
-#include <climits>
+#include <cstdio>
 #include "common.hpp"
 #include "disas_api.hpp"
 
@@ -27,8 +27,11 @@ static void print_usage(const char* prog) {
         << "  -h                Affiche cette aide\n"
         << "  -m SIZE           Taille memoire en octets (defaut 524288)\n"
         << "  -r RESET          Adresse de reset PC (defaut 0)\n"
+        << "  --load-addr ADDR   Adresse de chargement du binaire (defaut 0)\n"
         << "  -n MAX            Nombre max d'instructions executees (defaut 1000000)\n"
-        << "  -s                Demarre en mode pas-a-pas\n";
+        << "  -s                Demarre en mode pas-a-pas\n"
+        << "  --halt-on-idle [N] Arrete proprement si le PC n'avance plus (defaut N=1024)\n"
+        << "  --no-halt-on-idle  Desactive l'arret sur PC bloqué\n";
 }
 
 struct Memory {
@@ -64,6 +67,11 @@ struct Memory {
     }
 
     bool write8(uint32_t addr, uint8_t v) {
+        if (addr == 0x10000000u) {
+            std::putchar((char)v);
+            std::fflush(stdout);
+            return true;
+        }
         if (!in_bounds(addr, 1)) return false;
         mem[addr] = v;
         return true;
@@ -138,7 +146,58 @@ enum class ExecStatus {
     Error
 };
 
-static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::string& err, bool allow_unaligned) { 
+
+static bool semihost_call(CPU& cpu, Memory& mem, std::string& err, bool& request_stop) {
+    request_stop = false;
+
+    uint32_t op = cpu.get(10);
+    if (!(op == 0x3u || op == 0x4u || op == 0x18u)) {
+        uint32_t a7 = cpu.get(17);
+        if (a7 == 0x3u || a7 == 0x4u || a7 == 0x18u) op = a7;
+        else return false;
+    }
+
+    uint32_t arg = cpu.get(11);
+
+    auto mem_read8 = [&](uint32_t addr, uint8_t& out) -> bool {
+        return mem.read8(addr, out);
+    };
+
+    if (op == 0x3u) {
+        uint8_t c = 0;
+        if (mem_read8(arg, c)) {
+            std::putchar((char)c);
+        } else {
+            std::putchar((char)(arg & 0xFFu));
+        }
+        std::fflush(stdout);
+        return true;
+    }
+
+    if (op == 0x4u) {
+        constexpr uint32_t MAX_LEN = 4096;
+        for (uint32_t i = 0; i < MAX_LEN; ++i) {
+            uint8_t c = 0;
+            if (!mem_read8(arg + i, c)) {
+                err = "Semihost WRITE0: pointeur invalide";
+                return true;
+            }
+            if (c == 0) break;
+            std::putchar((char)c);
+        }
+        std::fflush(stdout);
+        return true;
+    }
+
+    if (op == 0x18u) {
+        request_stop = true;
+        return true;
+    }
+
+    return false;
+}
+
+static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::string& err, bool allow_unaligned, bool tests_mode) { 
     (void)force_step;
     if (cpu.pc % 4 != 0) {
         std::ostringstream oss;
@@ -160,20 +219,49 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
 
     if (op == 0x0F) { cpu.pc = next_pc; return ExecStatus::Ok; }
 
-    // Ecall
-    if (op == 0x73 && insn == 0x00000073u) {
+    
+// ECALL (semihosting / tests)
+if (op == 0x73 && insn == 0x00000073u) {
+    bool request_stop = false;
+    std::string sh_err;
+    if (semihost_call(cpu, mem, sh_err, request_stop)) {
+        if (!sh_err.empty()) { err = sh_err; return ExecStatus::Error; }
+        cpu.pc = next_pc;
+        return request_stop ? ExecStatus::Stop : ExecStatus::Ok;
+    }
     cpu.pc = next_pc;
     return ExecStatus::Stop;
+}
+
+
+// EBREAK
+if (op == 0x73 && insn == 0x00100073u) {
+    bool is_semihost_marker = false;
+    uint32_t prev = 0, next = 0;
+
+    if (cpu.pc >= 4 && mem.read32(cpu.pc - 4, prev) && mem.read32(cpu.pc + 4, next)) {
+        if (prev == 0x01f01013u && next == 0x40705013u) {
+            is_semihost_marker = true;
+        }
     }
 
-    // Ebreak
-    if (op == 0x73 && insn == 0x00100073u) {
-        cpu.pc = next_pc;
-        return ExecStatus::Stop;
+    if (is_semihost_marker) {
+        bool request_stop = false;
+        std::string sh_err;
+        if (semihost_call(cpu, mem, sh_err, request_stop)) {
+            if (!sh_err.empty()) { err = sh_err; return ExecStatus::Error; }
+            cpu.pc = cpu.pc + 8;
+            return request_stop ? ExecStatus::Stop : ExecStatus::Ok;
+        }
+        cpu.pc = cpu.pc + 8;
+        return ExecStatus::Ok;
     }
 
+    cpu.pc = next_pc;
+    return ExecStatus::Stop;
+}
 
-    // LUI
+// LUI
     if (op == 0x37) {
         cpu.set(rd(insn), (uint32_t)imm_U(insn));
         cpu.pc = next_pc;
@@ -188,7 +276,6 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
     }
 
     // OP-IMM : addi, slti, sltiu, xori, ori, andi, slli, srli, srai
-    // Note à moi-même : Vérifier srli, srai puis commit
     if (op == 0x13) {
         uint32_t f3 = funct3(insn);
         uint32_t f7 = funct7(insn);
@@ -258,7 +345,13 @@ static ExecStatus execute_one(CPU& cpu, Memory& mem, bool& force_step, std::stri
     if (op == 0x6F) {
         uint32_t d = rd(insn);
         int32_t imm = imm_J(insn);
-        cpu.set(d, next_pc);
+                // Bare-metal "halt loop" pattern: jal x0, 0
+        // In interactive mode, treat it as program termination (RC=0).
+        if (!tests_mode && d == 0 && imm == 0) {
+            cpu.pc = cpu.pc; // unchanged
+            return ExecStatus::Stop;
+        }
+cpu.set(d, next_pc);
         cpu.pc = (uint32_t)((int32_t)cpu.pc + imm);
         return ExecStatus::Ok;
     }
@@ -609,10 +702,17 @@ static bool step_shell(CPU& cpu, Memory& mem, uint32_t reset_addr,
 int main(int argc, char* argv[]) {
     if (argc < 2) { print_usage(argv[0]); return 1; }
 
-    size_t mem_size = 512 * 1024;
+    size_t mem_size = 64 * 1024 * 1024; // default 64 MiB (covers 0x01000000)
     uint32_t reset_addr = 0;
-    bool start_step = false;
+    
+    uint32_t load_addr = 0;
+bool start_step = false;
     uint64_t max_steps = 1000000;
+
+    // L4 quality-of-life: certains binaires bare-metal finissent par une boucle "halt" (jal x0,0).
+    // Par defaut, on arrete proprement si le PC n'avance plus pendant N itérations (N=1024).
+    bool halt_on_idle = true;
+    uint32_t halt_idle_threshold = 1024;
 
     std::string filename;
     bool tests_mode = false;
@@ -628,7 +728,15 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             max_steps = v;
-        } else if (a == "-m" && i + 1 < argc) {
+        
+        } else if (a == "--load-addr" && i + 1 < argc) {
+            uint32_t v = 0;
+            if (!parse_u32(argv[++i], v)) {
+                std::cerr << "Erreur: --load-addr attend une adresse (u32)\n";
+                return 1;
+            }
+            load_addr = v;
+} else if (a == "-m" && i + 1 < argc) {
             uint32_t v = 0;
             if (!parse_u32(argv[++i], v) || v == 0) {
                 std::cerr << "Erreur: -m SIZE invalide\n";
@@ -644,6 +752,22 @@ int main(int argc, char* argv[]) {
             reset_addr = v;
         } else if (a == "--tests" || a == "--non-interactive") {
             tests_mode = true;
+        } else if (a == "--no-halt-on-idle") {
+            halt_on_idle = false;
+        } else if (a == "--halt-on-idle") {
+            halt_on_idle = true;
+            // Argument optionnel: --halt-on-idle N
+            if (i + 1 < argc) {
+                uint32_t v = 0;
+                if (parse_u32(argv[i + 1], v)) {
+                    ++i;
+                    if (v == 0) {
+                        std::cerr << "Erreur: --halt-on-idle N doit etre > 0\n";
+                        return 1;
+                    }
+                    halt_idle_threshold = v;
+                }
+            }
         } else {
             filename = a;
         }
@@ -660,16 +784,22 @@ int main(int argc, char* argv[]) {
         if (!f) { std::cerr << "Erreur: Impossible d'ouvrir " << filename << "\n"; return 1; }
 
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        if (buf.size() > mem.mem.size()) {
-            std::cerr << "Erreur: binaire trop gros (" << buf.size() << " bytes) pour memoire (" << mem.mem.size() << " bytes)\n";
+        if (load_addr > mem.mem.size() || buf.size() > (mem.mem.size() - load_addr)) {
+            std::cerr << "Erreur: binaire trop gros (" << buf.size() << " bytes) pour memoire (" << mem.mem.size()
+                      << " bytes) avec load_addr=0x" << std::hex << load_addr << std::dec << "\n";
             return 1;
         }
-        std::copy(buf.begin(), buf.end(), mem.mem.begin());
+        std::copy(buf.begin(), buf.end(), mem.mem.begin() + load_addr);
     }
 
     bool running = true;
     bool step_mode = start_step;
+    // In unit-tests mode, allow unaligned accesses (tests include ma_data).
+    bool allow_unaligned = tests_mode;
     uint64_t steps = 0;
+
+    uint32_t last_pc = cpu.pc;
+    uint32_t same_pc_count = 0;
 
     while (running) {
         if (step_mode) {
@@ -690,7 +820,8 @@ int main(int argc, char* argv[]) {
         }
         steps++;
 
-        ExecStatus st = execute_one(cpu, mem, force_step, err, tests_mode);
+        uint32_t pc_before = cpu.pc;
+        ExecStatus st = execute_one(cpu, mem, force_step, err, allow_unaligned, tests_mode);
 
         if (st == ExecStatus::Error) {
             std::cerr << "[Erreur] " << err << "\n";
@@ -703,6 +834,24 @@ int main(int argc, char* argv[]) {
 
         if (st == ExecStatus::Stop) {
             return 0;
+        }
+
+        // Arret propre si le PC n'avance plus (typique: jal x0,0 en fin de programme bare-metal)
+        if (!tests_mode && !step_mode && halt_on_idle) {
+            if (cpu.pc == pc_before) {
+                if (pc_before == last_pc) {
+                    ++same_pc_count;
+                } else {
+                    last_pc = pc_before;
+                    same_pc_count = 1;
+                }
+                if (same_pc_count >= halt_idle_threshold) {
+                    return 0;
+                }
+            } else {
+                last_pc = cpu.pc;
+                same_pc_count = 0;
+            }
         }
 
         if (force_step) step_mode = true;

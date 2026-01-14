@@ -1,12 +1,9 @@
-FROM debian
-
+# Dockerfile.l3
+FROM debian:latest
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
- && rm -rf /var/lib/apt/lists/*
-
+    build-essential bash unzip \
+  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY . .
-
 RUN make clean && make bin/emu
-
-ENTRYPOINT ["./bin/emu"]
+CMD ["bash","-lc","./scripts/test_rv32.sh"]
