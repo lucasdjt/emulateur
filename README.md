@@ -1,133 +1,191 @@
-# Projet Émulateur RISC-V
+# Émulateur RISC-V RV32I / RV32IM
 
-Ce dépôt contient l’implémentation progressive d’un émulateur RISC-V réalisée dans le cadre de la SAE.
-Le projet est structuré en trois livrables successifs :
+Projet d’émulateur **RISC-V** développé en C++ dans le cadre de la SAE.  
+L’émulateur supporte le jeu d’instructions **RV32I** ainsi que l’extension **RV32M**, intègre un désassembleur, un moteur d’exécution pas à pas et un support minimal (Hello World).
 
-- **Livrable 1** : décodage des instructions RISC-V
-- **Livrable 2** : désassemblage
-- **Livrable 3** : émulation et exécution
+## Fonctionnalités implémentées
 
-Chaque livrable est fonctionnel et testable indépendamment.
+### Cœur CPU
+- Architecture **RV32**
+- Registres x0–x31 (x0 forcé à 0)
+- PC 32 bits
+- Exécution pas à pas ou continue
+- Limite d’instructions (`-n`)
 
-## Structure du projet
+### Instructions supportées
+- **RV32I** :  arithmétique, logique, branches, jumps, loads/stores, lui/auipc
+- **RV32M** :  mul, mulh, mulhsu, mulhu, div, divu, rem, remu
 
-```sh
-(à mettre au l4)
-```
+### Mémoire
+- Mémoire linéaire
+- Vérification des accès (bornes, alignement)
+- Gestion des erreurs (load/store non aligné, accès invalide)
 
-## Compilation
+### Semihosting (minimal)
+- `SYS_WRITE0` : affichage de chaînes
+- `SYS_WRITEC` : affichage d’un caractère
+- Utilisé pour le programme **Hello World**
+
+### Désassembleur
+- Désassemblage RV32 lisible
+- Utilisé pour le debug et l’affichage interactif
+
+## Arborescence du projet
+
+.
+├── src/                # Code source C++
+├── bin/                # Binaires générés (emu, disas)
+├── scripts/            # Scripts de build et de tests
+├── tests.zip           # Archive des jeux de tests
+├── Dockerfile.l1
+├── Dockerfile.l2
+├── Dockerfile.l3
+├── Dockerfile.l4
+├── Makefile
+├── sample.bin          # Binaire de démonstration simple
+└── README.md
+
+⚠️ Les tests ne sont **pas versionnés directement** : ils sont fournis via `tests.zip`.
+
+## Prérequis
+
+### Local
+- `g++` (C++17)
+- `make`
+- `bash`
+- `riscv64-unknown-elf-gcc` pour régénérer les bins de test
+- Docker
+
+## Build de l’émulateur
 
 ```bash
 make clean
-make
+make -j
 ```
 
-Les exécutables générés sont :
-
-* (liste à mettre au l4)
-
-# Livrable 1 — Décodage RISC-V
-
-## Objectif
-
-Analyser un binaire RISC-V et produire un fichier CSV décrivant chaque instruction.
-
-## Exécution
-
-```bash
-./bin/decode_riscv sample.bin
-```
-
-# Livrable 2 — Désassemblage
-
-## Objectif
-
-Traduire chaque instruction RISC-V en assembleur lisible.
-
-## Exécution
-
-```bash
-./bin/disas sample.bin
-```
-
-Instructions supportées :
-* RV32I complet
-* instructions arithmétiques, logiques, branches
-* accès mémoire (`lb/lh/lw`, `sb/sh/sw`)
-* `ecall`, `ebreak`
-
-# Livrable 3 — Émulation RISC-V
-
-## Objectif
-
-Exécuter un binaire RISC-V en simulant un processeur RV32.
-
-## Mode interactif
-
-```bash
-./bin/emu sample.bin
-```
-
-Options :
-
-* `-s` : mode pas-à-pas
-* `-n N` : limite d’instructions
-* `-r ADDR` : adresse de reset
-
-### Commandes disponibles
-
-* `step` / `s`
-* `continue` / `c`
-* `x/COUNT ADDR`
-* `reset`
-* `exit` / `q`
-
-## Gestion des erreurs
-
-* instruction inconnue
-* accès mémoire invalide
-* accès non aligné
-
-En cas d’erreur, l’émulateur affiche un message et revient en mode pas-à-pas.
-
-## Extension RV32M
-
-Le livrable 3 supporte également l’extension **RV32M** :
-
-* `mul`, `mulh`, `mulhsu`, `mulhu`
-* `div`, `divu`
-* `rem`, `remu`
-
-## Mode tests (`--tests`)
-
-Un mode non interactif est fourni pour l’exécution automatique des unit-tests :
+Binaire généré :
 
 ```sh
-./bin/emu --tests <cheminFichier>.bin
+./bin/emu
 ```
 
-Caractéristiques :
+## Gestion des tests
 
-* pas de prompt interactif
-* sortie immédiate avec code retour
+### Extraction des tests
 
-## Validation avec les unit-tests
+Les jeux de tests sont fournis dans `tests.zip`.
 
-Depuis le répertoire unit-tests (Ici à 3 sous-dossiers de la racine)
-### RV32UI
+Extraction automatique :
 
 ```bash
-for f in rv32ui/*.bin; do
-  timeout 2s ../../../bin/emu --tests "$f" > /dev/null || exit 1
-done
-echo "ALL RV32UI OK"
+./scripts/unpack_tests.sh
 ```
 
-### RV32UM
+Cela crée le dossier :
+
+```
+tests/
+├── riscv-unit-tests/
+└── examples-C/
+```
+
+---
+
+## Lancer tous les tests (recommandé)
 
 ```bash
-for f in rv32um/*.bin; do
-  timeout 2s ../../../bin/emu --tests "$f" > /dev/null || exit 1
-done
-echo "ALL RV32UM OK"
+./scripts/test_all.sh
+```
+
+Ce script :
+
+1. Compile l’émulateur
+2. Extrait `tests.zip` si nécessaire
+3. Lance tous les tests **RV32UI**
+4. Lance tous les tests **RV32UM**
+5. Exécute le **Hello World**
+
+Sortie attendue :
+
+```
+ALL TESTS OK (L3 + L4)
+```
+
+---
+
+## Tests unitaires RV32
+
+Exécution seule des tests RISC-V :
+
+```bash
+./scripts/test_rv32.sh
+```
+
+Les tests validés :
+
+* `rv32ui/*.bin`
+* `rv32um/*.bin`
+
+---
+
+## Hello World (Livrable 4)
+
+Test automatique :
+
+```bash
+./scripts/test_hello_world.sh
+```
+
+Sortie attendue :
+
+```
+Hello world
+0xcafedeca
+Done
+```
+
+---
+
+## Utilisation manuelle de l’émulateur
+
+### Exécuter un binaire simple
+
+```bash
+./bin/emu sample.bin -n 20
+```
+
+### Exécuter Hello World
+
+```bash
+./bin/emu tests/examples-C/hello_world/hello_world.bin \
+  --load-addr 0x0 -r 0x100 -n 200000
+```
+
+### Mode interactif
+
+Commandes disponibles :
+
+```
+step | s        exécute une instruction
+continue | c    exécution continue
+x/COUNT ADDR    dump mémoire
+reset
+exit | q
+```
+
+## Docker
+
+### Build livrable 3
+
+```bash
+./scripts/unpack_tests.sh
+docker build -f Dockerfile.l3 -t emulateur:l3 .
+docker run --rm emulateur:l3 ./scripts/test_rv32.sh
+```
+
+### Build livrable 4
+
+```bash
+docker build -f Dockerfile.l4 -t emulateur:l4 .
+docker run --rm emulateur:l4 ./scripts/test_all.sh
 ```
